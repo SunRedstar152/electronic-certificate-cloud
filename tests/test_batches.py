@@ -1259,3 +1259,55 @@ def test_compact_process_returns_counts_then_full_details_on_get(organization_cl
     full = organization_client.get(f"/batches/{batch['id']}")
     assert len(full.json()["rows"]) == 7
     assert len(first.content) < len(full.content) / 5
+
+def test_fast_batch_keeps_thai_recipient_mapping_images_and_qr(organization_client, db_session, template, tmp_path):
+    import zxingcpp
+    from PIL import ImageChops
+    from services.image_builder import render_certificate
+    names = ['กิตติพงษ์', 'น้ำทิพย์', 'ปิยวรรณ', 'ศุภชัย', 'ณัฐวุฒิ', 'อัญชลี', 'ธีรภัทร']
+    rows = [valid_row(f'THAI-{i}', name, i+2) for i, name in enumerate(names)]
+    batch = create_batch(organization_client, template, rows)
+    url = f"/batches/{batch['id']}/process?chunk_size=5&compact=true"
+    assert organization_client.post(url).json()['success_count'] == 5
+    assert organization_client.post(url).json()['success_count'] == 7
+    full = organization_client.get(f"/batches/{batch['id']}").json()
+    original_ids = [row['certificate_id'] for row in full['rows']]
+    assert len(set(original_ids)) == 7
+    for expected, row in zip(rows, full['rows']):
+        certificate = db_session.get(Certificate, row['certificate_id'])
+        assert certificate.recipient_reference == expected['recipient_reference']
+        assert certificate.recipient_name == expected['recipient_name']
+        assert certificate.topic == full['topic']
+        assert certificate.issue_date.isoformat() == full['issue_date']
+        assert certificate.organization_id == full['organization_id']
+        assert row['status'] == 'success'
+        original = Path(certificate.image_path)
+        reference = tmp_path / f"reference-{certificate.id}{original.suffix}"
+        render_certificate(template, certificate, reference)
+        with Image.open(original) as issued, Image.open(reference) as rerendered:
+            assert ImageChops.difference(issued.convert('RGB'), rerendered.convert('RGB')).getbbox() is None
+            qr = [item.text for item in zxingcpp.read_barcodes(issued)]
+            assert len(qr) == 1
+            assert qr[0].endswith('/?code=' + certificate.verification_code)
+    assert organization_client.post(url).json()['success_count'] == 7
+    repeated = organization_client.get(f"/batches/{batch['id']}").json()
+    assert [row['certificate_id'] for row in repeated['rows']] == original_ids
+
+
+def test_fast_batch_requires_signature_on_every_chunk(organization_client, db_session, template):
+    template.layout = signature_layout()
+    db_session.flush()
+    batch = create_batch(organization_client, template, [signature_valid_row(f'SIGN-{i}', 'ผู้รับ', i+2) for i in range(6)])
+    url = f"/batches/{batch['id']}/process?chunk_size=5&compact=true"
+    payload = {'signature': signature_payload()}
+    first = organization_client.post(url, json=payload)
+    assert first.status_code == 200, first.text
+    assert first.json()['success_count'] == 5
+    missing = organization_client.post(url)
+    assert missing.status_code == 422
+    full = organization_client.get(f"/batches/{batch['id']}").json()
+    assert full['success_count'] == 5
+    assert full['rows'][-1]['status'] == 'pending'
+    last = organization_client.post(url, json=payload)
+    assert last.status_code == 200, last.text
+    assert last.json()['success_count'] == 6
