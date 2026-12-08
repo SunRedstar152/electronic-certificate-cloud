@@ -1997,7 +1997,7 @@
                     })(),
                 });
             }
-            if (state.bulkBatch.status === "validated") {
+            if (["validated", "processing"].includes(state.bulkBatch.status)) {
                 setBulkProcessing(true, "กำลังประมวลผล", "ระบบกำลังสร้างเกียรติบัตรสำหรับแถวที่ผ่านการตรวจสอบ", 55);
                 const processOptions = templateNeedsSignature(template)
                     ? { method: "POST", body: { signatures: bulkSignature } }
@@ -2033,6 +2033,7 @@
     }
 
     function renderBulkResult(batch) {
+        const unfinished = batch.success_count + batch.failure_count < batch.total_count || ["validated", "processing"].includes(batch.status);
         setBulkProcessing(false, batch.failure_count ? "ประมวลผลเสร็จพร้อมรายการที่ต้องตรวจสอบ" : "ประมวลผลสำเร็จ", batch.failure_count ? "สามารถลองใหม่เฉพาะแถวที่ล้มเหลวได้" : "เกียรติบัตรพร้อมดาวน์โหลด", 100);
         $("#bulk-processing-icon").textContent = batch.failure_count ? "!" : "✓";
         $("[data-bulk-result='total']").textContent = batch.total_count;
@@ -2042,6 +2043,11 @@
         $("#bulk-result-actions").hidden = false;
         $("#bulk-retry-button").hidden = batch.failure_count === 0;
         $("#bulk-download-button").hidden = batch.success_count === 0;
+        $("#bulk-retry-button").textContent = unfinished ? "ทำต่อให้ครบ" : "ลองแถวที่ล้มเหลว";
+        if (unfinished) {
+            setBulkProcessing(false, "ยังประมวลผลไม่ครบ", "กดทำต่อให้ครบเพื่อดำเนินการชุดเดิม โดยไม่สร้างใบที่สำเร็จแล้วซ้ำ", Math.min(99, Math.floor(100 * batch.success_count / Math.max(1, batch.total_count))));
+            $("#bulk-retry-button").hidden = false;
+        }
     }
 
     async function renderBulkIndividualDownloads(batch) {
@@ -2096,7 +2102,7 @@
         }
         let signature = null;
         if (templateNeedsSignature(template)) {
-            if (state.bulkBatch.status === "validated") {
+            if (["validated", "processing"].includes(state.bulkBatch.status)) {
                 try {
                     signature = state.signatureEditors.bulk.submission();
                 } catch (error) {
@@ -2110,7 +2116,7 @@
         }
         try {
             setBulkProcessing(true, "กำลังลองอีกครั้ง", "กำลังประมวลผลเฉพาะแถวที่ล้มเหลว", 55);
-            const path = state.bulkBatch.status === "validated" ? "process" : "retry";
+            const path = ["validated", "processing"].includes(state.bulkBatch.status) ? "process" : "retry";
             const options = templateNeedsSignature(template)
                 ? { method: "POST", body: { signatures: signature } }
                 : { method: "POST" };
@@ -2190,11 +2196,12 @@
             actions.appendChild(actionButton("ดูรายชื่อ", () => openBatchRecipients(batch)));
             const template = templateById(batch.template_id);
             const canProcess = template && template.status === "active";
-            if (!canProcess && ["validated", "partial", "failed"].includes(batch.status)) {
+            if (!canProcess && ["validated", "processing", "partial", "failed"].includes(batch.status)) {
                 content.appendChild(node("p", "field-help", "แม่แบบถูกลบหรือปิดใช้งานแล้ว หากต้องการออกใบใหม่ กรุณาสร้างรายการด้วยแม่แบบที่ใช้งานได้"));
             }
-            if (canProcess && batch.status === "validated") {
-                actions.appendChild(actionButton("ประมวลผล", () => processBatchFromHistory(batch)));
+            if (canProcess && ["validated", "processing"].includes(batch.status)) {
+                const button = actionButton(batch.status === "processing" ? "ทำต่อให้ครบ" : "ประมวลผล", () => processBatchFromHistory(batch, button));
+                actions.appendChild(button);
             }
             if (canProcess && batch.failure_count > 0 && ["partial", "failed"].includes(batch.status)) {
                 actions.appendChild(actionButton("ลองแถวที่ล้มเหลว", () => retryBatchFromHistory(batch)));
@@ -2304,8 +2311,13 @@
         }
     }
 
-    async function processBatchFromHistory(batch) {
-        const answer = await requestConfirmation({ title: "ประมวลผลรายการ", message: `เริ่มสร้างเกียรติบัตรจากรายการ #${batch.id}`, actionLabel: "ประมวลผล", danger: false });
+    const resumingBatches = new Set();
+    async function processBatchFromHistory(batch, button) {
+        if (resumingBatches.has(batch.id)) return;
+        resumingBatches.add(batch.id);
+        if (button) button.disabled = true;
+        try {
+        const answer = await requestConfirmation({ title: "ประมวลผลรายการ", message: `ทำต่อรายการ #${batch.id} โดยข้ามใบที่สำเร็จแล้ว หากมีแถวค้าง ระบบจะรอให้ครบ 15 นาทีจากการเริ่มแถวนั้นก่อนลองใหม่ กรุณาเปิดหน้านี้ค้างไว้`, actionLabel: "ประมวลผล", danger: false });
         if (!answer.confirmed) return;
         try {
             await fetchTemplates(false);
@@ -2313,13 +2325,18 @@
             const signature = await requestTransientSignature(template, "ใส่ลายเซ็นเพื่อประมวลผลรายการ");
             if (signature === undefined) return;
             const options = signature ? { method: "POST", body: { signatures: signature } } : { method: "POST" };
-            await window.api.request(`/batches/${batch.id}/process`, options);
+            if (button) button.textContent = "กำลังทำต่อ… กรุณารอ";
+            const result = await window.api.request(`/batches/${batch.id}/process`, options);
             if (signature) state.signatureEditors.dialog.reset();
-            toast("ประมวลผลรายการแล้ว", "success");
+            toast(result.status === "completed" && result.success_count === result.total_count ? "ประมวลผลครบแล้ว" : "ยังมีรายการที่ต้องตรวจสอบ กรุณาดูสถานะชุดงาน", result.status === "completed" ? "success" : "info");
             state.batches = [];
             state.certificates = [];
             await loadBatches();
         } catch (error) { apiFailure(error); }
+        } finally {
+            resumingBatches.delete(batch.id);
+            if (button) { button.disabled = false; button.textContent = batch.status === "processing" ? "ทำต่อให้ครบ" : "ประมวลผล"; }
+        }
     }
 
     async function retryBatchFromHistory(batch) {
