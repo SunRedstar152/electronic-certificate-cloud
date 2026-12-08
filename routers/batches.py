@@ -14,7 +14,7 @@ from auth import require_organization_user
 from core.errors import api_error
 from database import get_db
 from models import User, Batch, BatchRow, Certificate
-from schemas import BatchCreate, BatchProcessRequest, BatchResponse
+from schemas import BatchCreate, BatchProcessRequest, BatchResponse, BatchSummary
 from services.archive_builder import build_batch_archive, iter_archive
 from services.batch_service import (
     BatchNotFoundError,
@@ -233,16 +233,17 @@ def _processed_batch(db: Session, current_user: User, batch_id: int):
         raise _not_found()
 
 
-@router.post("/{batch_id}/process", response_model=BatchResponse)
+@router.post("/{batch_id}/process", response_model=BatchSummary | BatchResponse)
 def process_confirmed_batch(
     batch_id: int,
     chunk_size: int | None = Query(default=None, ge=1, le=5),
+    compact: bool = Query(default=False),
     payload: BatchProcessRequest | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_organization_user),
 ):
     try:
-        process_batch(
+        summary = process_batch(
             db,
             current_user,
             batch_id,
@@ -258,6 +259,8 @@ def process_confirmed_batch(
         raise api_error(409, "BATCH_INVALID_STATE", "The batch cannot be processed.")
     except BatchTemplateNotFoundError:
         raise _template_not_found()
+    if compact:
+        return summary
     return _processed_batch(db, current_user, batch_id)
 
 

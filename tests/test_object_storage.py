@@ -200,3 +200,25 @@ def test_rollback_discards_remote_and_local_file(bucket):
     assert bucket[0]
     store.discard_file(path)
     assert not bucket[0] and not path.exists()
+
+
+def test_cache_eviction_preserves_recent_and_excluded_files(bucket, monkeypatch):
+    import os
+    import time
+    monkeypatch.setattr(settings, 'STORAGE_CACHE_MB', 1)
+    folder = settings.CERTIFICATE_DIR
+    folder.mkdir(parents=True)
+    old = folder / 'old.webp'
+    fresh = folder / 'fresh.webp'
+    excluded = folder / 'excluded.webp'
+    for file in (old, fresh, excluded):
+        with file.open('wb') as out:
+            out.truncate(400000)
+    for file in (old, excluded):
+        os.utime(file, (time.time()-300, time.time()-300))
+    store._make_room(0, excluded)
+    assert not old.exists()
+    assert fresh.exists() and excluded.exists()
+    with pytest.raises(store.StorageUnavailableError):
+        store._make_room(400000, excluded)
+    assert fresh.exists() and excluded.exists()

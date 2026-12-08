@@ -92,10 +92,11 @@
         if (processing.has(path)) return processing.get(path);
         const job = (async () => {
             let failures = 0;
+            let completed = 0;
             for (;;) {
                 let batch;
                 try {
-                    batch = await requestOnce(`${path}?chunk_size=5`, options);
+                    batch = await requestOnce(`${path}?chunk_size=5&compact=true`, options);
                     failures = 0;
                 } catch (error) {
                     if (error.status && ![408, 502, 503, 504].includes(error.status)) throw error;
@@ -106,8 +107,14 @@
                     await new Promise(resolve => global.setTimeout(resolve, 2000 * failures));
                     batch = await requestOnce(path.replace(/\/process$/, ""));
                 }
-                if (!["validated", "processing"].includes(batch.status)) return batch;
-                await new Promise(resolve => global.setTimeout(resolve, 500));
+                if (!["validated", "processing"].includes(batch.status)) {
+                    return batch.rows ? batch : requestOnce(path.replace(/\/process$/, ""));
+                }
+                const nextCompleted = Number(batch.success_count || 0) + Number(batch.failure_count || 0);
+                if (nextCompleted <= completed) {
+                    await new Promise(resolve => global.setTimeout(resolve, 2000));
+                }
+                completed = nextCompleted;
             }
         })().finally(() => processing.delete(path));
         processing.set(path, job);

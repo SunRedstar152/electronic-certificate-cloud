@@ -1246,3 +1246,16 @@ def test_chunked_processing_resumes_without_duplicate_certificates(organization_
     assert organization_client.post(url).json()["success_count"] == 7
     assert db_session.scalar(select(func.count(Certificate.id))) == 7
     assert organization_client.post(f"/batches/{batch['id']}/process?chunk_size=6").status_code == 422
+
+def test_compact_process_returns_counts_then_full_details_on_get(organization_client, template):
+    batch = create_batch(organization_client, template, [valid_row(f"FAST-{i}", row_number=i+2) for i in range(7)])
+    url = f"/batches/{batch['id']}/process?chunk_size=5&compact=true"
+    first = organization_client.post(url)
+    assert first.status_code == 200, first.text
+    assert first.json()["success_count"] == 5
+    assert set(first.json()) == {"id", "status", "total_count", "success_count", "failure_count"}
+    second = organization_client.post(url)
+    assert second.json()["status"] == "completed"
+    full = organization_client.get(f"/batches/{batch['id']}")
+    assert len(full.json()["rows"]) == 7
+    assert len(first.content) < len(full.content) / 5

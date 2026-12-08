@@ -121,18 +121,19 @@ def _make_room(required, exclude):
     limit = settings.STORAGE_CACHE_MB * 1024 * 1024
     if required > MAX_OBJECT_BYTES or required > limit:
         raise StorageUnavailableError("Stored file exceeds the size limit")
-    files = [p for root in roots().values() if root.exists() for p in root.rglob("*")
+    files = [(p, p.stat()) for root in roots().values() if root.exists() for p in root.rglob("*")
              if p.is_file() and not p.is_symlink() and not p.name.startswith(".")]
-    total = sum(p.stat().st_size for p in files)
-    # A grace period protects paths already returned to file/stream responses.
-    for p in sorted(files, key=lambda p: p.stat().st_mtime):
+    total = sum(stat.st_size for _, stat in files)
+    if total + required <= limit:
+        return
+    # Stat once per file; skip eviction sorting when there is already room.
+    now = time.time()
+    for p, stat in sorted(files, key=lambda item: item[1].st_mtime):
         if total + required <= limit:
             return
-        stat = p.stat()
-        if p != exclude and time.time() - stat.st_mtime > 120:
-            size = stat.st_size
+        if p != exclude and now - stat.st_mtime > 120:
             p.unlink(missing_ok=True)
-            total -= size
+            total -= stat.st_size
     if total + required > limit:
         raise StorageUnavailableError("Storage cache is busy; retry shortly")
 
