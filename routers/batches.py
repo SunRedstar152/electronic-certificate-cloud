@@ -236,6 +236,7 @@ def _processed_batch(db: Session, current_user: User, batch_id: int):
 @router.post("/{batch_id}/process", response_model=BatchResponse)
 def process_confirmed_batch(
     batch_id: int,
+    chunk_size: int | None = Query(default=None, ge=1, le=5),
     payload: BatchProcessRequest | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_organization_user),
@@ -247,6 +248,7 @@ def process_confirmed_batch(
             batch_id,
             signature=payload.signature if payload else None,
             signatures=payload.signatures if payload else None,
+            max_rows=chunk_size,
         )
     except SignatureError as error:
         raise api_error(422, error.code, error.public_message)

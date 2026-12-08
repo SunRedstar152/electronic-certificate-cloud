@@ -441,7 +441,9 @@ def _claim_row(
         )
         .order_by(BatchRow.id)
         .limit(1)
-        .with_for_update(skip_locked=True)
+        # Lock only recipients: locking the joined batch makes other workers
+        # skip every pending row while that batch is locked.
+        .with_for_update(skip_locked=True, of=BatchRow)
     )
     if row is None:
         db.commit()
@@ -678,9 +680,11 @@ def _run_rows(
     recover_stale: bool,
     *,
     signatures: dict[str, PreparedSignature] | None = None,
+    max_rows: int | None = None,
 ) -> BatchSummary:
     last_claimed_id = 0
-    while True:
+    processed = 0
+    while max_rows is None or processed < max_rows:
         row_id = _claim_row(
             db,
             actor,
@@ -691,6 +695,7 @@ def _run_rows(
         )
         if row_id is None:
             break
+        processed += 1
         last_claimed_id = row_id
         _process_claimed_row(db, actor, batch_id, row_id, signatures=signatures)
     return _finalize_batch(db, actor, batch_id)
@@ -704,6 +709,7 @@ def _process_or_retry(
     retry: bool,
     signature_submission: SignatureSubmission | None,
     signature_submissions: dict[str, SignatureSubmission] | None,
+    max_rows: int | None = None,
 ) -> BatchSummary:
     batch = get_owned_batch(db, actor, batch_id)
     if retry and batch.status == BatchStatus.completed:
@@ -728,6 +734,7 @@ def _process_or_retry(
             _FAILED if retry else _PENDING,
             recover_stale=not retry,
             signatures=prepared,
+            max_rows=max_rows,
         )
     finally:
         close_prepared_signatures(prepared)
@@ -739,10 +746,11 @@ def process_batch(
     batch_id: int,
     signature: SignatureSubmission | None = None,
     signatures: dict[str, SignatureSubmission] | None = None,
+    max_rows: int | None = None,
 ) -> BatchSummary:
     return _process_or_retry(
         db, actor, batch_id, retry=False, signature_submission=signature,
-        signature_submissions=signatures,
+        signature_submissions=signatures, max_rows=max_rows,
     )
 
 
@@ -752,10 +760,11 @@ def retry_failed_rows(
     batch_id: int,
     signature: SignatureSubmission | None = None,
     signatures: dict[str, SignatureSubmission] | None = None,
+    max_rows: int | None = None,
 ) -> BatchSummary:
     return _process_or_retry(
         db, actor, batch_id, retry=True, signature_submission=signature,
-        signature_submissions=signatures,
+        signature_submissions=signatures, max_rows=max_rows,
     )
 
 

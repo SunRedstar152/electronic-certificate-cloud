@@ -26,7 +26,7 @@
         global.localStorage.removeItem(TOKEN_KEY);
     }
 
-    async function request(path, options) {
+    async function requestOnce(path, options) {
         const config = Object.assign({ auth: true, responseType: "json" }, options || {});
         const headers = new Headers(config.headers || {});
         let body = config.body;
@@ -83,6 +83,36 @@
         return response.json();
     }
 
+    // Keep each generation request short; never retry creation/upload POSTs.
+    const processing = new Map();
+    function request(path, options) {
+        if (!/^\/batches\/\d+\/process$/.test(path) || options?.method !== "POST") {
+            return requestOnce(path, options);
+        }
+        if (processing.has(path)) return processing.get(path);
+        const job = (async () => {
+            let failures = 0;
+            for (;;) {
+                let batch;
+                try {
+                    batch = await requestOnce(`${path}?chunk_size=5`, options);
+                    failures = 0;
+                } catch (error) {
+                    if (error.status && ![408, 502, 503, 504].includes(error.status)) throw error;
+                    if (++failures > 3) throw new ApiError(503, {
+                        code: "BATCH_CONNECTION_LOST",
+                        message: "การเชื่อมต่อขาด งานที่สำเร็จแล้วถูกบันทึกไว้ กรุณาเปิดชุดงานเดิมในประวัติ ห้ามสร้างชุดใหม่ซ้ำ",
+                    });
+                    await new Promise(resolve => global.setTimeout(resolve, 2000 * failures));
+                    batch = await requestOnce(path.replace(/\/process$/, ""));
+                }
+                if (!["validated", "processing"].includes(batch.status)) return batch;
+                await new Promise(resolve => global.setTimeout(resolve, 500));
+            }
+        })().finally(() => processing.delete(path));
+        processing.set(path, job);
+        return job;
+    }
     async function login(username, password) {
         const body = new URLSearchParams();
         body.set("username", username);

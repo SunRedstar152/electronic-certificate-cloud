@@ -1226,3 +1226,23 @@ def test_bulk_closes_prepared_signature_when_row_loop_raises(
         )
     with pytest.raises(ValueError):
         captured["prepared"]["signature"].image.getbbox()
+
+
+def test_chunked_processing_resumes_without_duplicate_certificates(organization_client, db_session, template):
+    batch = create_batch(organization_client, template, [
+        valid_row(reference=f"CHUNK-{i}", row_number=i+2) for i in range(7)
+    ])
+    url = f"/batches/{batch['id']}/process?chunk_size=5"
+    first = organization_client.post(url)
+    assert first.status_code == 200, first.text
+    assert first.json()["success_count"] == 5
+    assert first.json()["status"] == "processing"
+    ids = {r["certificate_id"] for r in first.json()["rows"] if r["certificate_id"]}
+    second = organization_client.post(url)
+    assert second.status_code == 200, second.text
+    assert second.json()["success_count"] == 7
+    assert second.json()["status"] == "completed"
+    assert ids <= {r["certificate_id"] for r in second.json()["rows"]}
+    assert organization_client.post(url).json()["success_count"] == 7
+    assert db_session.scalar(select(func.count(Certificate.id))) == 7
+    assert organization_client.post(f"/batches/{batch['id']}/process?chunk_size=6").status_code == 422
