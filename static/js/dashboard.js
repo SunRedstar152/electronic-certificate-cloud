@@ -1626,13 +1626,9 @@
         const file = $("#bulk-file").files[0];
         if (file) body.append("file", file);
         
-        try {
-            const response = await window.api.request("/batches/headers", { method: "POST", body });
-            currentBulkHeaders = response.headers || [];
-            currentBulkRows = response.preview_rows || [];
-        } catch (error) {
-            console.error("Failed to extract headers", error);
-        }
+        const response = await window.api.request("/batches/headers", { method: "POST", body });
+        currentBulkHeaders = response.headers || [];
+        currentBulkRows = response.preview_rows || [];
 
         renderBulkMappingTable();
         return currentBulkHeaders;
